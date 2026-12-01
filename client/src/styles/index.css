@@ -241,11 +241,11 @@
   }
 
   .question-pill-answered {
-    @apply question-pill border-emerald-500/50 bg-emerald-500/10 text-emerald-600;
+    @apply question-pill border-emerald-600 bg-emerald-600 text-on-accent hover:bg-emerald-500;
   }
 
   .question-pill-flagged {
-    @apply question-pill border-amber-500/50 bg-amber-500/10 text-amber-600;
+    @apply question-pill border-amber-400/60 bg-amber-400/20 text-amber-600 hover:bg-amber-400/30;
   }
 
   .sample-box {
@@ -374,8 +374,8 @@
     transform: translateY(0);
   }
 }
-/* Preserve the shell layout while the invitation dialog covers its navigation. */
-body:has([data-bulk-invite-modal]) .workspace-topbar {
+/* Preserve the shell layout while assessment invitation dialogs cover its navigation. */
+body:has([data-bulk-invite-modal], [data-share-links-modal]) .workspace-topbar {
   visibility: hidden;
   pointer-events: none;
 }
@@ -829,4 +829,35 @@ main [role='alert'] {
   color: rgb(var(--surface-500));
   font-size: 0.875rem;
   line-height: 1.75;
+}
+
+/* Hide scroll indicators in the AI studio while preserving wheel, touch and keyboard scrolling. */
+html:has(.ai-question-studio),
+body:has(.ai-question-studio),
+body:has(.ai-question-studio) * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html:has(.ai-question-studio)::-webkit-scrollbar,
+body:has(.ai-question-studio)::-webkit-scrollbar,
+body:has(.ai-question-studio) *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+body:has(.ai-question-studio) .monaco-editor .scrollbar {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+/* Follow the app's selected theme rather than the operating system theme. */
+.assessment-submit-notice {
+  color: #1e3a8a;
+  background-color: #eff6ff;
+  border-color: #93b4e4;
+}
+
+:root[data-theme='dark'] .assessment-submit-notice {
+  color: #bfdbfe;
+  background-color: rgb(96 165 250 / 0.1);
+  border-color: rgb(96 165 250 / 0.35);
 }

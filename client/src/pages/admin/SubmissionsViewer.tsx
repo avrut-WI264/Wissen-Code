@@ -1,3 +1,8 @@
+import RestartAssessmentDialog from '../../components/assessments/RestartAssessmentDialog';
+import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import { useAuth } from '../../context/AuthContext';
+import { evaluateAssessment } from '../../services/api';
+import { getAssessmentRestarts, type AssessmentRestartRecord } from '../../services/api';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import AdminLayout from '../../components/layout/AdminLayout';
@@ -23,12 +28,15 @@ import {
   ArrowLeft,
   Edit,
   FileSpreadsheet,
+  RefreshCw,
 } from 'lucide-react';
 
 type SortKey = 'score' | 'name' | 'submitted';
 
 export default function SubmissionsViewer() {
   const { assessmentId } = useParams();
+  const { role } = useAuth();
+  const isAdmin = role === 'admin';
   const [data, setData] = useState<AssessmentSubmissionsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -37,6 +45,42 @@ export default function SubmissionsViewer() {
   const [sort, setSort] = useState<SortKey>('score');
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [restartTarget, setRestartTarget] = useState<{ id: number; name: string } | null>(null);
+  const [restarts, setRestarts] = useState<AssessmentRestartRecord[]>([]);
+  const [evaluationTarget, setEvaluationTarget] = useState<{
+    sessionId?: number;
+    name?: string;
+  } | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [evaluationNotice, setEvaluationNotice] = useState('');
+  const [evaluationError, setEvaluationError] = useState('');
+  const canEvaluate = (candidate: AssessmentSubmissionsResponse['candidates'][number]) =>
+    isAdmin &&
+    !!candidate.sessionId &&
+    candidate.status === 'completed' &&
+    (candidate.session?.gradingStatus
+      ? ['pending', 'failed'].includes(candidate.session.gradingStatus)
+      : !!candidate.isProvisional);
+
+  async function requestEvaluation() {
+    if (!isAdmin || !evaluationTarget || evaluating) return;
+    const target = evaluationTarget;
+    setEvaluationTarget(null);
+    setEvaluating(true);
+    setEvaluationNotice('');
+    setEvaluationError('');
+    try {
+      const summary = await evaluateAssessment(Number(assessmentId), target.sessionId);
+      setEvaluationNotice(
+        `${summary.queued} queued for evaluation. ${summary.alreadyQueued + summary.alreadyGrading} already queued or evaluating. ${summary.completed} already evaluated. ${summary.notSubmitted} not submitted.`,
+      );
+      await loadData(true);
+    } catch (error) {
+      setEvaluationError(apiError(error, 'Could not request evaluation. Please try again.'));
+    } finally {
+      setEvaluating(false);
+    }
+  }
 
   async function handleExport() {
     if (!assessmentId) return;
@@ -64,11 +108,16 @@ export default function SubmissionsViewer() {
     if (assessmentId) loadData();
   }, [assessmentId]);
 
-  async function loadData() {
+  async function loadData(silent = false) {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError('');
-      setData(await getAssessmentSubmissions(parseInt(assessmentId!)));
+      const [results, history] = await Promise.all([
+        getAssessmentSubmissions(Number(assessmentId)),
+        getAssessmentRestarts(Number(assessmentId)),
+      ]);
+      setData(results);
+      setRestarts(history);
     } catch (err: any) {
       setError(
         err?.response?.status === 403
@@ -76,9 +125,21 @@ export default function SubmissionsViewer() {
           : apiError(err, 'Failed to load submissions.'),
       );
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
+
+  const hasPendingEvaluation = data?.candidates.some(
+    (candidate) =>
+      candidate.status === 'completed' &&
+      candidate.isProvisional &&
+      candidate.session?.gradingStatus !== 'completed',
+  );
+  useEffect(() => {
+    if (!isAdmin || !hasPendingEvaluation) return;
+    const interval = setInterval(() => void loadData(true), 5000);
+    return () => clearInterval(interval);
+  }, [assessmentId, isAdmin, hasPendingEvaluation]);
 
   const candidates = (data?.candidates ?? [])
     .filter((c) => c.name.toLowerCase().includes(searchTerm.toLowerCase()))
@@ -115,6 +176,17 @@ export default function SubmissionsViewer() {
       }
       actions={
         <>
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn-outline text-sm"
+              disabled={evaluating || !data?.candidates.some(canEvaluate)}
+              onClick={() => setEvaluationTarget({})}
+            >
+              <RefreshCw className={`w-4 h-4 ${evaluating ? 'animate-spin' : ''}`} />
+              {evaluating ? 'Requesting evaluation...' : 'Evaluate assessment'}
+            </button>
+          )}
           <Link to="/admin/assessments" className="btn-ghost text-sm">
             <ArrowLeft className="w-4 h-4" /> Assessments
           </Link>
@@ -133,6 +205,22 @@ export default function SubmissionsViewer() {
         </>
       }
     >
+      {evaluationNotice && (
+        <p
+          role="status"
+          className="mb-4 rounded-xl border border-primary-500/25 bg-primary-500/10 p-3 text-sm text-surface-200"
+        >
+          {evaluationNotice}
+        </p>
+      )}
+      {evaluationError && (
+        <p
+          role="alert"
+          className="mb-4 rounded-xl border border-red-500/25 bg-red-500/10 p-3 text-sm text-red-600"
+        >
+          {evaluationError}
+        </p>
+      )}
       {exportError && (
         <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/25 text-sm text-red-700">
           {exportError}
@@ -143,7 +231,7 @@ export default function SubmissionsViewer() {
       ) : error ? (
         <div className="card text-center py-12">
           <p className="text-red-600 mb-4">{error}</p>
-          <button onClick={loadData} className="btn-outline">
+          <button onClick={() => void loadData()} className="btn-outline">
             Retry
           </button>
         </div>
@@ -250,18 +338,26 @@ export default function SubmissionsViewer() {
                         {c.attemptedQuestions}/{c.totalQuestions}
                       </td>
                       <td className="px-3 py-3 text-right text-surface-300 tabular-nums">
-                        {c.status === 'completed' ? `${c.marksObtained}/${c.totalMarks}` : '—'}
+                        {c.status === 'completed' && !c.isProvisional
+                          ? `${c.marksObtained}/${c.totalMarks}`
+                          : '—'}
                       </td>
                       <td
-                        className={`px-3 py-3 text-right font-semibold tabular-nums ${c.status === 'completed' ? scoreTextClass(c.overallScore) : 'text-surface-500'}`}
+                        className={`px-3 py-3 text-right font-semibold tabular-nums ${c.status === 'completed' && !c.isProvisional ? scoreTextClass(c.overallScore) : 'text-surface-500'}`}
                       >
-                        {c.status === 'completed' ? `${c.overallScore.toFixed(1)}%` : '—'}
+                        {c.status === 'completed' && !c.isProvisional
+                          ? `${c.overallScore.toFixed(1)}%`
+                          : '—'}
                       </td>
                       <td className="px-3 py-3">
                         {c.status === 'completed' ? (
                           <>
                             {c.isProvisional ? (
-                              <span className="badge">Grading / review pending</span>
+                              <span className="badge">
+                                {c.session?.gradingStatus === 'grading'
+                                  ? 'Evaluating'
+                                  : 'Grading / review pending'}
+                              </span>
                             ) : (
                               <PassFailBadge passed={c.passed} />
                             )}
@@ -273,6 +369,29 @@ export default function SubmissionsViewer() {
                         )}
                       </td>
                       <td className="px-5 py-3 text-right">
+                        {isAdmin && c.sessionId && c.status === 'completed' && (
+                          <button
+                            type="button"
+                            className="btn-outline text-xs px-2.5 py-1 mr-2"
+                            disabled={evaluating || !canEvaluate(c)}
+                            onClick={() =>
+                              setEvaluationTarget({ sessionId: c.sessionId!, name: c.name })
+                            }
+                          >
+                            Evaluate candidate
+                          </button>
+                        )}
+                        {c.candidateUserId && (
+                          <button
+                            type="button"
+                            className="btn-outline text-xs px-2.5 py-1 mr-2"
+                            onClick={() =>
+                              setRestartTarget({ id: c.candidateUserId!, name: c.name })
+                            }
+                          >
+                            Restart assessment
+                          </button>
+                        )}
                         {c.status === 'completed' && (
                           <Link
                             to={`/admin/reports/${encodeURIComponent(String(c.candidateUserId ?? c.name))}/${assessmentId}`}
@@ -296,6 +415,79 @@ export default function SubmissionsViewer() {
             </div>
           </div>
         </div>
+      )}
+      {restarts.length > 0 && (
+        <section className="card mt-5 p-5">
+          <h2 className="mb-4 text-lg font-semibold">Restart history</h2>
+          {[
+            ...new Map(restarts.map((r) => [r.candidateUserId, r] as const).reverse()).values(),
+          ].map((r) => (
+            <div
+              key={r.candidateUserId}
+              className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-surface-700 pb-3"
+            >
+              <span className="text-sm">
+                <strong>{r.candidateName}</strong>
+                <span className="ml-2 text-surface-400">
+                  {!r.consumedAt && !r.revokedAt
+                    ? 'Replacement ready to start'
+                    : 'Replacement authorized'}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="btn-outline text-xs"
+                onClick={() => setRestartTarget({ id: r.candidateUserId, name: r.candidateName })}
+              >
+                Restart assessment
+              </button>
+            </div>
+          ))}
+          <details>
+            <summary className="cursor-pointer text-sm text-primary-600">
+              View audit history
+            </summary>
+            <ul className="mt-3 space-y-3">
+              {restarts.map((r) => (
+                <li key={r.id} className="rounded-xl border border-surface-700 p-3 text-sm">
+                  <strong>{r.candidateName}</strong>
+                  <p className="text-surface-400">
+                    {formatDate(r.createdAt)} ï¿½ {r.adminEmail}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap">{r.reason}</p>
+                  <p className="mt-1 text-xs text-surface-400">
+                    Invalidated attempt IDs:{' '}
+                    {r.invalidatedSessionIds.join(', ') || 'Already invalidated'}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </section>
+      )}
+      {restartTarget && (
+        <RestartAssessmentDialog
+          assessmentId={Number(assessmentId)}
+          candidate={restartTarget}
+          onClose={() => setRestartTarget(null)}
+          onRestart={() => {
+            setRestartTarget(null);
+            void loadData();
+          }}
+        />
+      )}
+      {isAdmin && evaluationTarget && (
+        <ConfirmDialog
+          title={evaluationTarget.sessionId ? 'Evaluate candidate?' : 'Evaluate assessment?'}
+          description={
+            evaluationTarget.sessionId
+              ? `Request evaluation of ${evaluationTarget.name}'s submitted answers? Coding tests, MCQ scoring and final marks will use the existing grading process. Completed evaluations and work already running are skipped.`
+              : 'Request evaluation for all pending or failed submitted attempts in this assessment? Completed evaluations, unfinished attempts and work already running are skipped.'
+          }
+          confirmLabel="Request evaluation"
+          onConfirm={() => void requestEvaluation()}
+          onCancel={() => setEvaluationTarget(null)}
+        />
       )}
     </AdminLayout>
   );

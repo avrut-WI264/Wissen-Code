@@ -7,6 +7,7 @@ import type {
   SubmissionResult,
   Language,
   AssessmentInput,
+  UploadedAssessmentQuestion,
   DashboardData,
   CandidateSummary,
   AssessmentStats,
@@ -175,6 +176,19 @@ export async function getAssessment(id: number): Promise<Assessment> {
 
 export async function createAssessment(assessment: AssessmentInput): Promise<Assessment> {
   const { data } = await api.post('/assessments', assessment);
+  return data;
+}
+
+export async function importAssessmentQuestionFiles(files: File[]): Promise<{
+  questions: Omit<UploadedAssessmentQuestion, 'tempId'>[];
+  warnings: string[];
+  fileCount: number;
+}> {
+  const formData = new FormData();
+  files.forEach((file) => formData.append('files', file));
+  const { data } = await api.post('/assessments/import-questions', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
   return data;
 }
 
@@ -350,7 +364,27 @@ export async function finishSession(sessionId: number): Promise<any> {
 // ---- Admin Reports ----
 
 export interface CandidateSubmissionSummary extends CandidateSummary {
-  session: { finishedAt: string | null; startedAt: string } | null;
+  session: { finishedAt: string | null; startedAt: string; gradingStatus?: string } | null;
+}
+
+export interface AssessmentEvaluationSummary {
+  requested: number;
+  queued: number;
+  alreadyQueued: number;
+  alreadyGrading: number;
+  completed: number;
+  notSubmitted: number;
+}
+
+export async function evaluateAssessment(
+  assessmentId: number,
+  sessionId?: number,
+): Promise<AssessmentEvaluationSummary> {
+  const { data } = await api.post(
+    `/assessments/${assessmentId}/evaluate`,
+    sessionId === undefined ? {} : { sessionId },
+  );
+  return data;
 }
 
 export interface AssessmentSubmissionsResponse {
@@ -540,15 +574,16 @@ export async function getPublicInvite(token: string): Promise<PublicInvite> {
 
 export async function joinInvite(
   token: string,
-  input: { name: string; email: string },
+  input: { name: string; email: string; password?: string },
 ): Promise<{
   token: string;
+  refreshToken?: string;
   user: {
     id: number;
     email: string;
     name: string;
     role: 'candidate';
-    guest: true;
+    guest: boolean;
   };
   assessmentId: number;
 }> {
@@ -581,3 +616,33 @@ export async function getCandidateInterviews(): Promise<CandidateInterviewSummar
 }
 
 export default api;
+
+export interface AssessmentRestartRecord {
+  id: number;
+  candidateUserId: number;
+  candidateName: string;
+  adminEmail: string;
+  reason: string;
+  createdAt: string;
+  consumedAt: string | null;
+  revokedAt: string | null;
+  invalidatedSessionIds: number[];
+}
+export async function getAssessmentRestarts(
+  assessmentId: number,
+): Promise<AssessmentRestartRecord[]> {
+  return (await api.get(`/assessments/${assessmentId}/restarts`)).data;
+}
+export async function restartCandidateAssessment(
+  assessmentId: number,
+  candidateUserId: number,
+  reason: string,
+  allowClosed: boolean,
+) {
+  return (
+    await api.post(`/assessments/${assessmentId}/candidates/${candidateUserId}/restart`, {
+      reason,
+      allowClosed,
+    })
+  ).data;
+}
